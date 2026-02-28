@@ -6,12 +6,25 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.function.Function;
+import java.util.HashMap;
+import java.util.Map;
 
 public class Server {
     private static final int PORT = 9999;
     private static final int THREAD_POOL_SIZE = 64;
 
     private final ExecutorService threadPool = Executors.newFixedThreadPool(THREAD_POOL_SIZE);
+    private final Map<String, Function<Request, Response>> handlers = new HashMap<>();
+
+    public Server() {
+        registerHandler("/", this::handleRoot);
+        registerHandler("/messages", this::handleMessages);
+    }
+
+    public void registerHandler(String path, Function<Request, Response> handler) {
+        handlers.put(path, handler);
+    }
 
     public void start() {
         try (ServerSocket serverSocket = new ServerSocket(PORT)) {
@@ -38,50 +51,54 @@ public class Server {
                      new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
              OutputStream out = socket.getOutputStream()) {
 
-            String requestLine = in.readLine();
-            if (requestLine == null || requestLine.isEmpty()) {
-                sendResponse(out, 400, "Bad Request", "Empty request");
-                return;
+            Request request = Request.parse(in);
+            Response response = route(request);
+            response.writeTo(out);
+
+        } catch (IllegalArgumentException e) {
+            try {
+                Response.badRequest(e.getMessage()).writeTo(socket.getOutputStream());
+            } catch (IOException ex) {
+                System.err.println("Error sending response: " + ex.getMessage());
             }
-
-            String[] parts = requestLine.split(" ");
-            if (parts.length != 3) {
-                sendResponse(out, 400, "Bad Request", "Malformed request");
-                return;
-            }
-
-            String method = parts[0];
-            String path = parts[1];
-            String version = parts[2];
-
-            // Чтение заголовков
-            String header;
-            while ((header = in.readLine()) != null && !header.isEmpty()) {
-                // Пропускаем заголовки
-            }
-
-            if (!"GET".equals(method)) {
-                sendResponse(out, 405, "Method Not Allowed", "Only GET supported");
-                return;
-            }
-
-            String body = "<h1>Server is working!</h1>";
-            sendResponse(out, 200, "OK", body);
-
         } catch (IOException e) {
             System.err.println("Client error: " + e.getMessage());
         }
     }
 
-    private void sendResponse(OutputStream out, int statusCode, String statusText, String body) throws IOException {
-        byte[] bodyBytes = body.getBytes(StandardCharsets.UTF_8);
-        String response = "HTTP/1.1 " + statusCode + " " + statusText + "\r\n" +
-                "Content-Type: text/html; charset=utf-8\r\n" +
-                "Content-Length: " + bodyBytes.length + "\r\n" +
-                "\r\n";
-        out.write(response.getBytes(StandardCharsets.UTF_8));
-        out.write(bodyBytes);
-        out.flush();
+    private Response route(Request request) {
+        Function<Request, Response> handler = handlers.get(request.getPath());
+        if (handler != null) {
+            return handler.apply(request);
+        }
+        return Response.notFound("No handler for path: " + request.getPath());
+    }
+
+    private Response handleRoot(Request request) {
+        String body = "<h1>Server is working!</h1>" +
+                "<p>Try: <a href='/messages'>/messages</a></p>" +
+                "<p>Try: <a href='/messages?last=10'>/messages?last=10</a></p>";
+        return Response.ok(body);
+    }
+
+    private Response handleMessages(Request request) {
+        String last = request.getQueryParam("last");
+        String filter = request.getQueryParam("filter");
+
+        StringBuilder body = new StringBuilder("<h1>Messages</h1>");
+
+        if (last != null) {
+            body.append("<p>Last: ").append(last).append("</p>");
+        }
+        if (filter != null) {
+            body.append("<p>Filter: ").append(filter).append("</p>");
+        }
+
+        body.append("<h3>All Query Params:</h3><pre>")
+                .append(request.getQueryParams())
+                .append("</pre>");
+
+        return Response.ok(body.toString());
     }
 
     public static void main(String[] args) {
